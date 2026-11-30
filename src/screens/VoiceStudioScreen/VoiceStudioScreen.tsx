@@ -14,7 +14,6 @@ import {useNavigation, DrawerActions} from '@react-navigation/native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {observer} from 'mobx-react';
-import Share from 'react-native-share';
 
 import {useTheme, useVoiceCapture} from '../../hooks';
 import {createStyles} from './styles';
@@ -265,7 +264,7 @@ export const VoiceStudioScreen: React.FC = observer(() => {
     }
   }, [currentEngine, kokoroDl, supertonicDl, kittenDl, phononDl]);
 
-  // Export synthesized TTS audio as WAV (saved to Downloads on Android + shareable)
+  // Export synthesized TTS audio as WAV (saved to Downloads on Android)
   const handleExportAudio = async () => {
     if (!ttsText.trim()) {
       return;
@@ -285,43 +284,19 @@ export const VoiceStudioScreen: React.FC = observer(() => {
     ReactNativeHapticFeedback.trigger('impactMedium', hapticOptions);
     setIsExporting(true);
     try {
-      const {cachePath, fileName, downloadsPath} =
+      const {downloadsPath, fileName} =
         await ttsStore.renderToWavFile(ttsText);
-      const openShare = async () => {
-        try {
-          await Share.open({
-            url: `file://${cachePath}`,
-            type: 'audio/wav',
-            filename: fileName,
-            title: 'Audio faylini ulashish',
-            failOnCancel: false,
-          });
-        } catch (shareErr: any) {
-          if (shareErr?.message !== 'User did not share') {
-            Alert.alert(
-              'Xatolik',
-              shareErr?.message ?? 'Faylni ulashib bo\'lmadi.',
-            );
-          }
-        }
-      };
-
-      if (Platform.OS === 'android' && downloadsPath) {
+      if (Platform.OS === 'android') {
         Alert.alert(
-          'Audio saqlandi',
-          `Fayl yuklab olindi:\n${downloadsPath}`,
-          [
-            {text: 'Ulashish', onPress: openShare},
-            {text: 'OK', style: 'default'},
-          ],
+          '✅ Audio saqlandi',
+          downloadsPath
+            ? `"${fileName}" Downloads papkasiga saqlandi.`
+            : `"${fileName}" yaratildi.`,
+          [{text: 'OK', style: 'default'}],
         );
-      } else {
-        await openShare();
       }
     } catch (e: any) {
-      if (e?.message !== 'User did not share') {
-        Alert.alert('Xatolik', e?.message ?? 'Audio yaratib bo\'lmadi.');
-      }
+      Alert.alert('Xatolik', e?.message ?? 'Audio yaratib bo\'lmadi.');
     } finally {
       setIsExporting(false);
     }

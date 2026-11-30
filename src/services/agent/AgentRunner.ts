@@ -144,11 +144,9 @@ async function executeOne(
   const fnName = call.function?.name ?? '';
   const callId = call.id;
 
-  const isBuiltinSearchTalent =
-    fnName === 'web_search' || fnName === 'read_url';
   if (
     !fnName ||
-    (!allowedTalentNames.includes(fnName) && !isBuiltinSearchTalent)
+    !allowedTalentNames.includes(fnName)
   ) {
     const summary = fnName
       ? `Talent "${fnName}" is not enabled for this Pal`

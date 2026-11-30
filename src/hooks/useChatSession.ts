@@ -89,6 +89,7 @@ import {
   seedReadUrlAllowlist,
   talentRegistry,
 } from '../services/talents';
+import {shouldAttachWebSearch} from '../services/search/searchIntent';
 import type {ToolDefinition} from '../services/talents/types';
 import {
   agentStateReducer,
@@ -1402,8 +1403,10 @@ export const useChatSession = (
 
     const existingTools =
       (cleanCompletionParams.tools as ToolDefinition[] | undefined) ?? [];
+    const allowBuiltinSearch =
+      searchProviderStore.canSearch && shouldAttachWebSearch(message.text);
     const builtinTools: ToolDefinition[] = [];
-    if (searchProviderStore.canSearch) {
+    if (allowBuiltinSearch) {
       const searchDef = talentRegistry.get('web_search')?.toToolDefinition();
       const readUrlDef = talentRegistry.get('read_url')?.toToolDefinition();
       if (
@@ -1449,7 +1452,7 @@ export const useChatSession = (
         ...(pal?.pact?.talents ?? []).map(t => t.name),
         ...toolNames,
         'render_html',
-        ...(searchProviderStore.canSearch ? ['web_search', 'read_url'] : []),
+        ...(allowBuiltinSearch ? ['web_search', 'read_url'] : []),
       ]),
     );
 

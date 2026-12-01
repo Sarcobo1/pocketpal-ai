@@ -105,6 +105,10 @@ import {
 /** A value that still reads as one `k=v` pair once logPerf prints the line. */
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
+const SEARCH_TOOL_NAMES = new Set(['web_search', 'read_url']);
+const getToolName = (tool: any): string =>
+  tool?.function?.name ?? tool?.name ?? '';
+
 // Helper function to prepare completion parameters using OpenAI-compatible
 // messages API. Creates the empty `assistant_turn` row up-front so the
 // active-vs-persisted predicate sees the right "last message" before the
@@ -120,6 +124,7 @@ const prepareCompletion = async ({
   l10n,
   currentMessages,
   spoken,
+  allowBuiltinSearch,
 }: {
   imageUris: string[];
   audioUri?: string;
@@ -131,6 +136,7 @@ const prepareCompletion = async ({
   l10n: any;
   currentMessages: MessageType.Any[];
   spoken: boolean;
+  allowBuiltinSearch: boolean;
 }) => {
   const sessionCompletionSettings =
     await chatSessionStore.getCurrentCompletionSettings();
@@ -331,11 +337,23 @@ const prepareCompletion = async ({
   // the initial messages array so they persist across every follow-up tool turn.
   // In spoken (voice) mode, tool calls are disabled: voice mode must respond
   // instantly without web search delays or code rendering delays.
+  // Search tools (web_search, read_url) and their system prompt grounding are
+  // stripped unless `allowBuiltinSearch` is true for this user message.
+  const rawSessionTools =
+    (sessionCompletionSettings?.tools as ToolDefinition[] | undefined) ?? [];
+  const filteredSessionTools = spoken
+    ? []
+    : allowBuiltinSearch
+      ? rawSessionTools
+      : rawSessionTools.filter(t => !SEARCH_TOOL_NAMES.has(getToolName(t)));
   const sessionToolNames = spoken
     ? []
-    : (
-        (sessionCompletionSettings?.tools as ToolDefinition[] | undefined) ?? []
-      ).map(tool => tool.function?.name ?? '');
+    : Array.from(
+        new Set([
+          ...filteredSessionTools.map(getToolName).filter(Boolean),
+          ...(allowBuiltinSearch ? ['web_search', 'read_url'] : []),
+        ]),
+      );
   const systemPromptFragments = collectSystemPromptFragments(sessionToolNames, {
     now: new Date(),
     maxToolTurns: DEFAULT_MAX_TURNS,
@@ -416,7 +434,10 @@ const prepareCompletion = async ({
 
   // Reseed the read_url exfiltration allowlist for this run; the trust policy
   // (which sources count) lives in the talents module.
-  seedReadUrlAllowlist(messages, currentMessages);
+  seedReadUrlAllowlist(
+    allowBuiltinSearch ? messages : [],
+    allowBuiltinSearch ? currentMessages : [],
+  );
 
   const completionParamsWithAppProps = {
     ...sessionCompletionSettings,
@@ -427,7 +448,14 @@ const prepareCompletion = async ({
           enable_thinking: false,
           reasoning: {enabled: false},
         }
-      : {}),
+      : !allowBuiltinSearch && rawSessionTools.length > 0
+        ? {
+            tools:
+              filteredSessionTools.length > 0
+                ? filteredSessionTools
+                : undefined,
+          }
+        : {}),
     messages,
     // The mode tokens stop the turn as well as being banned at sampling: a
     // token that arrives anyway, from a cache an earlier turn left behind, ends
@@ -1379,6 +1407,11 @@ export const useChatSession = (
       model: modelStore.activeModel,
     });
 
+    const allowBuiltinSearch =
+      !opts.spoken &&
+      searchProviderStore.canSearch &&
+      shouldAttachWebSearch(message.text);
+
     const {
       cleanCompletionParams,
       messageInfo,
@@ -1396,32 +1429,28 @@ export const useChatSession = (
       l10n,
       currentMessages,
       spoken: !!opts.spoken,
+      allowBuiltinSearch,
     });
 
     currentMessageInfo.current = messageInfo;
     opts.onTurnCreated?.(messageInfo.id);
 
-    const existingTools =
-      (cleanCompletionParams.tools as ToolDefinition[] | undefined) ?? [];
-    const allowBuiltinSearch =
-      searchProviderStore.canSearch && shouldAttachWebSearch(message.text);
+    const existingTools = (
+      (cleanCompletionParams.tools as ToolDefinition[] | undefined) ?? []
+    ).filter(t => allowBuiltinSearch || !SEARCH_TOOL_NAMES.has(getToolName(t)));
     const builtinTools: ToolDefinition[] = [];
     if (allowBuiltinSearch) {
       const searchDef = talentRegistry.get('web_search')?.toToolDefinition();
       const readUrlDef = talentRegistry.get('read_url')?.toToolDefinition();
       if (
         searchDef &&
-        !existingTools.some(
-          t => ((t as any).function?.name ?? (t as any).name) === 'web_search',
-        )
+        !existingTools.some(t => getToolName(t) === 'web_search')
       ) {
         builtinTools.push(searchDef);
       }
       if (
         readUrlDef &&
-        !existingTools.some(
-          t => ((t as any).function?.name ?? (t as any).name) === 'read_url',
-        )
+        !existingTools.some(t => getToolName(t) === 'read_url')
       ) {
         builtinTools.push(readUrlDef);
       }
@@ -1429,9 +1458,7 @@ export const useChatSession = (
     const renderHtmlDef = talentRegistry.get('render_html')?.toToolDefinition();
     if (
       renderHtmlDef &&
-      !existingTools.some(
-        t => ((t as any).function?.name ?? (t as any).name) === 'render_html',
-      )
+      !existingTools.some(t => getToolName(t) === 'render_html')
     ) {
       builtinTools.push(renderHtmlDef);
     }
@@ -1441,19 +1468,22 @@ export const useChatSession = (
     } else {
       delete cleanCompletionParams.tools;
     }
-    const toolNames = tools
-      .map((t: any) => t.function?.name ?? t.name)
-      .filter(Boolean);
+    const toolNames = tools.map(getToolName).filter(Boolean);
 
     // Allowed talent names for this Pal. The runner rejects any
     // tool call whose function.name isn't in this list.
+    const rawPalTalents = [
+      ...(pal?.pact?.talents ?? []).map(t => t.name),
+      ...toolNames,
+      'render_html',
+      ...(allowBuiltinSearch ? ['web_search', 'read_url'] : []),
+    ];
     const palTalents = Array.from(
-      new Set([
-        ...(pal?.pact?.talents ?? []).map(t => t.name),
-        ...toolNames,
-        'render_html',
-        ...(allowBuiltinSearch ? ['web_search', 'read_url'] : []),
-      ]),
+      new Set(
+        allowBuiltinSearch
+          ? rawPalTalents
+          : rawPalTalents.filter(name => !SEARCH_TOOL_NAMES.has(name)),
+      ),
     );
 
     const completionStartTime = Date.now();

@@ -24,6 +24,7 @@ import {
   chatSessionStore,
   modelStore,
   palStore,
+  searchProviderStore,
   serverStore,
   ttsStore,
   uiStore,
@@ -1413,8 +1414,26 @@ describe('useChatSession', () => {
       type: 'function',
       function: {name: 'web_search', description: '', parameters: {}},
     };
+    const readUrlTool = {
+      type: 'function',
+      function: {name: 'read_url', description: '', parameters: {}},
+    };
+
+    const prevProviderId = searchProviderStore.activeProviderId;
+    const prevConsent = searchProviderStore.hasConsentedToSearch;
+
+    afterEach(() => {
+      searchProviderStore.setActiveProvider(prevProviderId);
+      searchProviderStore.setConsent(prevConsent);
+    });
+
+    const enableSearchInStore = () => {
+      searchProviderStore.setActiveProvider('you');
+      searchProviderStore.setConsent(true);
+    };
 
     const activateSearchTools = async () => {
+      enableSearchInStore();
       const baseSettings =
         await chatSessionStore.getCurrentCompletionSettings();
       (
@@ -1422,7 +1441,10 @@ describe('useChatSession', () => {
       ).mockResolvedValueOnce({...baseSettings, tools: [webSearchTool]});
     };
 
-    const useSessionWithPal = (systemPrompt: string) => {
+    const useSessionWithPal = (
+      systemPrompt: string,
+      talents?: Array<{name: string; necessity: 'optional' | 'required'}>,
+    ) => {
       const pal = {
         id: 'search-pal-id',
         type: 'local' as const,
@@ -1433,8 +1455,9 @@ describe('useChatSession', () => {
         isSystemPromptChanged: false,
         useAIPrompt: false,
         source: 'local' as const,
+        ...(talents ? {pact: {talents}} : {}),
       };
-      palStore.pals = [pal];
+      palStore.pals = [pal as any];
       chatSessionStore.sessions = [
         {
           id: 'search-session-id',
@@ -1450,25 +1473,26 @@ describe('useChatSession', () => {
       return pal;
     };
 
-    const captureMessages = () => {
-      const captured: {messages: any[]} = {messages: []};
+    const captureCompletion = () => {
+      const captured: {messages: any[]; tools?: any[]} = {messages: []};
       if (modelStore.context) {
         modelStore.context.completion = jest
           .fn()
           .mockImplementation((params, _onData) => {
             captured.messages = params.messages || [];
+            captured.tools = params.tools;
             return Promise.resolve({timings: {total: 100}, usage: {}});
           });
       }
       return captured;
     };
 
-    const send = async () => {
+    const send = async (text = "What's the latest news?") => {
       const {result} = renderHook(() =>
         useChatSession({current: null}, textMessage.author, mockAssistant),
       );
       await act(async () => {
-        await result.current.handleSendPress(textMessage);
+        await result.current.handleSendPress({...textMessage, text});
       });
     };
 
@@ -1477,9 +1501,9 @@ describe('useChatSession', () => {
     it('sends exactly one system message carrying both the pal prompt and the grounding', async () => {
       const pal = useSessionWithPal('You are a research assistant.');
       await activateSearchTools();
-      const captured = captureMessages();
+      const captured = captureCompletion();
 
-      await send();
+      await send("What's the latest news?");
 
       const systemMessages = captured.messages.filter(
         msg => msg.role === 'system',
@@ -1500,9 +1524,9 @@ describe('useChatSession', () => {
     it('sends the grounding as the sole system message when the pal has no system prompt', async () => {
       useSessionWithPal('');
       await activateSearchTools();
-      const captured = captureMessages();
+      const captured = captureCompletion();
 
-      await send();
+      await send("What's the latest news?");
 
       const systemMessages = captured.messages.filter(
         msg => msg.role === 'system',
@@ -1516,9 +1540,9 @@ describe('useChatSession', () => {
 
     it('leaves the pal system message alone when no search tools are active', async () => {
       useSessionWithPal('You are a research assistant.');
-      const captured = captureMessages();
+      const captured = captureCompletion();
 
-      await send();
+      await send('Hello, what is up?');
 
       const systemMessages = captured.messages.filter(
         msg => msg.role === 'system',
@@ -1527,10 +1551,70 @@ describe('useChatSession', () => {
       expect(systemMessages[0].content).toBe('You are a research assistant.');
     });
 
+    it('strips web_search and read_url tools and grounding on casual greetings even when search is ON and pal has search talents', async () => {
+      useSessionWithPal('You are a research assistant.', [
+        {name: 'web_search', necessity: 'optional'},
+        {name: 'read_url', necessity: 'optional'},
+      ]);
+      enableSearchInStore();
+      const baseSettings =
+        await chatSessionStore.getCurrentCompletionSettings();
+      (
+        chatSessionStore.getCurrentCompletionSettings as jest.Mock
+      ).mockResolvedValueOnce({
+        ...baseSettings,
+        tools: [webSearchTool, readUrlTool],
+      });
+      const captured = captureCompletion();
+
+      await send("Hey.\nWhat's up");
+
+      const systemMessages = captured.messages.filter(
+        msg => msg.role === 'system',
+      );
+      expect(systemMessages).toHaveLength(1);
+      expect(systemMessages[0].content).toBe('You are a research assistant.');
+      const toolNames = (captured.tools ?? []).map(
+        (t: any) => t.function?.name ?? t.name,
+      );
+      expect(toolNames).not.toContain('web_search');
+      expect(toolNames).not.toContain('read_url');
+    });
+
+    it('strips web_search and read_url when search is OFF even on a news query', async () => {
+      useSessionWithPal('You are a research assistant.', [
+        {name: 'web_search', necessity: 'optional'},
+        {name: 'read_url', necessity: 'optional'},
+      ]);
+      searchProviderStore.setConsent(false);
+      const baseSettings =
+        await chatSessionStore.getCurrentCompletionSettings();
+      (
+        chatSessionStore.getCurrentCompletionSettings as jest.Mock
+      ).mockResolvedValueOnce({
+        ...baseSettings,
+        tools: [webSearchTool, readUrlTool],
+      });
+      const captured = captureCompletion();
+
+      await send("What's the latest news?");
+
+      const systemMessages = captured.messages.filter(
+        msg => msg.role === 'system',
+      );
+      expect(systemMessages).toHaveLength(1);
+      expect(systemMessages[0].content).toBe('You are a research assistant.');
+      const toolNames = (captured.tools ?? []).map(
+        (t: any) => t.function?.name ?? t.name,
+      );
+      expect(toolNames).not.toContain('web_search');
+      expect(toolNames).not.toContain('read_url');
+    });
+
     it('seeds the read_url allowlist from URLs the user wrote', async () => {
       useSessionWithPal('');
       await activateSearchTools();
-      captureMessages();
+      captureCompletion();
 
       const {result} = renderHook(() =>
         useChatSession({current: null}, textMessage.author, mockAssistant),
